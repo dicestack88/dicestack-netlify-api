@@ -46,13 +46,13 @@ const SOCKS5_PROXIES = [
 
 let proxyCursor = Math.floor(Date.now() / 1000) % SOCKS5_PROXIES.length;
 
-function response(statusCode, body, origin = "") {
+function response(statusCode, body) {
   return {
     statusCode,
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
-      "Access-Control-Allow-Origin": origin === ALLOWED_ORIGIN ? ALLOWED_ORIGIN : ALLOWED_ORIGIN,
+      "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
       "Vary": "Origin"
@@ -140,7 +140,7 @@ exports.handler = async function (event) {
     return response(403, "Origin not allowed.");
   }
   if (event.httpMethod === "OPTIONS") {
-    return { ...response(204, ""), headers: { ...response(204, "").headers, "Access-Control-Allow-Origin": ALLOWED_ORIGIN } };
+    return response(204, "");
   }
   if (event.httpMethod !== "GET" && event.httpMethod !== "POST") {
     return response(405, "Method not allowed.");

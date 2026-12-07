@@ -4,7 +4,7 @@ const { SocksProxyAgent } = require("socks-proxy-agent");
 const ALLOWED_ORIGIN = "https://dicestack88.github.io";
 const ALLOWED_HOSTS = new Set(["www.boomlings.com"]);
 const MAX_ATTEMPTS = 8;
-const ATTEMPT_TIMEOUT_MS = 2300;
+const ATTEMPT_TIMEOUT_MS = 850;
 const MAX_REQUEST_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
@@ -181,6 +181,9 @@ exports.handler = async function (event) {
   // Match the reference implementation's order: try the direct HTTPS route first.
   try {
     const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders);
+    if (upstream.statusCode !== 200 || !upstream.body) {
+      throw new Error(`Direct route returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
+    }
     return {
       statusCode: upstream.statusCode,
       headers: {
@@ -209,6 +212,9 @@ exports.handler = async function (event) {
 
     try {
       const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, proxy);
+      if (upstream.statusCode !== 200 || !upstream.body) {
+        throw new Error(`Upstream returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
+      }
       return {
         statusCode: upstream.statusCode,
         headers: {

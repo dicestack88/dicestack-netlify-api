@@ -7,6 +7,7 @@ This lightweight Netlify site hosts shared server-side endpoints for the Dicesta
 - `/.netlify/functions/counter` — existing visitor-counter proxy. Kept unchanged.
 - `/.netlify/functions/ping` — existing deployment health check. Kept unchanged.
 - `/.netlify/functions/server-status` — allowlisted live status proxy for Eaglercraft and Java Minecraft servers.
+- `/.netlify/functions/gd-socks-proxy?url=<encoded-url>` — restricted SOCKS5 fallback for non-account Geometry Dash database requests.
 
 ## Server status API
 
@@ -30,6 +31,12 @@ The function only accepts the server hostnames maintained in its allowlists. It 
 The repository's existing `netlify.toml` already points Netlify at `netlify/functions`; no second Netlify site or repository is needed. Deploy this branch through the existing Netlify-connected site, then use the deployed function URL from the Launcher.
 
 The existing visitor counter and ping functions remain in place.
+
+## Geometry Dash SOCKS5 fallback
+
+The `gd-socks-proxy` function is intended as a backup after the existing browser-side HTTP proxies fail. It accepts only HTTPS requests to `www.boomlings.com/database/*`, only GET/POST, and rejects account/login paths or request data containing account credentials. It tries up to three SOCKS5 relays per request and rotates the starting position so the full relay list is exercised across repeated requests. The relay addresses stay server-side; the HTML should contain only this Netlify function URL as a fallback base. This avoids exposing the relay list and avoids attempting SOCKS5 connections from browser JavaScript.
+
+The relay list is supplied by the project owner. Individual relays may be offline or may reject connections; the function automatically tries another relay when a connection fails. A successful GitHub commit does not prove that a relay is reachable from Netlify, so verify the deployed function with a non-account Geometry Dash API request before relying on it.
 
 
 ## Dimension GIF comments

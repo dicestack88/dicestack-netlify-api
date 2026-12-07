@@ -4,6 +4,7 @@
   "private": true,
   "description": "Shared Dicestack Netlify Functions",
   "dependencies": {
-    "web-push": "^3.6.7"
+    "web-push": "^3.6.7",
+    "socks-proxy-agent": "^8.0.5"
   }
 }

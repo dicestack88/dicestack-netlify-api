@@ -232,8 +232,8 @@ exports.handler = async function (event) {
           "Vary": "Origin",
           "X-GD-Proxy-Route": "direct-account"
         },
-        isBase64Encoded: !/^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
-        body: /^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
+        isBase64Encoded: !/^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
+        body: /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
       };
     } catch (error) {
       console.error("Direct Boomlings account request failed:", error.code || "UNKNOWN", error.message);

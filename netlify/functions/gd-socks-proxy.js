@@ -54,15 +54,14 @@ function isAllowedHost(hostname) {
 }
 
 function parseProxyList(raw) {
-  return raw.split(/\\r?\\n/).map(line => line.trim())
-    .filter(line => /^\\d{1,3}(?:\\.\\d{1,3}){3}:\\d{1,5}$/.test(line))
+  return raw.split(/\r?\n/).map(line => line.trim())
+    .filter(line => /^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(line))
     .map(line => {
       const [host, portText] = line.split(":");
       const port = Number(portText);
       return port > 0 && port <= 65535 ? { host, port } : null;
     }).filter(Boolean);
 }
-
 async function getProxyList() {
   if (dynamicProxyCache.expires > Date.now() && dynamicProxyCache.proxies.length) return dynamicProxyCache.proxies;
   try {

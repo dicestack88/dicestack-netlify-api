@@ -247,6 +247,10 @@ exports.handler = async function (event) {
   try {
     const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, null, 2500);
     if (![200, 206].includes(upstream.statusCode) || !upstream.body.length) {
+      // Log only the method and path (never query values or request/response bodies).
+      console.warn(
+        `Geometry Dash direct HTTP response: ${event.httpMethod} ${target.hostname}${target.pathname} -> ${upstream.statusCode}; content-type=${upstream.contentType}; bytes=${upstream.body.length}`
+      );
       throw new Error(`Direct route returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
     }
     return {

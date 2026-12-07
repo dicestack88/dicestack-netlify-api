@@ -2,11 +2,12 @@ const https = require("node:https");
 const { SocksProxyAgent } = require("socks-proxy-agent");
 
 const ALLOWED_ORIGIN = "https://dicestack88.github.io";
-const ALLOWED_HOSTS = new Set(["www.boomlings.com"]);
+const ALLOWED_ROOTS = ["boomlings.com", "newgrounds.com", "ngfiles.com"];
+const MAX_REDIRECTS = 4;
 const MAX_ATTEMPTS = 8;
 const ATTEMPT_TIMEOUT_MS = 850;
 const MAX_REQUEST_BYTES = 64 * 1024;
-const MAX_RESPONSE_BYTES = 1024 * 1024;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 // SOCKS5 backups supplied by the project owner.
 // Keep these server-side: browser JavaScript cannot open SOCKS5 connections.
@@ -45,6 +46,49 @@ const SOCKS5_PROXIES = [
 ].map(([host, port]) => ({ host, port }));
 
 let proxyCursor = Math.floor(Date.now() / 1000) % SOCKS5_PROXIES.length;
+let dynamicProxyCache = { expires: 0, proxies: [] };
+
+function isAllowedHost(hostname) {
+  const host = hostname.toLowerCase();
+  return ALLOWED_ROOTS.some(root => host === root || host.endsWith("." + root));
+}
+
+function parseProxyList(raw) {
+  return raw.split(/\\r?\\n/).map(line => line.trim())
+    .filter(line => /^\\d{1,3}(?:\\.\\d{1,3}){3}:\\d{1,5}$/.test(line))
+    .map(line => {
+      const [host, portText] = line.split(":");
+      const port = Number(portText);
+      return port > 0 && port <= 65535 ? { host, port } : null;
+    }).filter(Boolean);
+}
+
+async function getProxyList() {
+  if (dynamicProxyCache.expires > Date.now() && dynamicProxyCache.proxies.length) return dynamicProxyCache.proxies;
+  try {
+    const listUrl = new URL("https://raw.githubusercontent.com/CallocGD/Boomlings-Proxy-list/main/socks5.txt");
+    const result = await requestUpstream(listUrl, "GET", Buffer.alloc(0), { accept: "text/plain" }, null, 3500, 256 * 1024, 0);
+    if (result.statusCode === 200) {
+      const parsed = parseProxyList(result.body.toString("utf8"));
+      if (parsed.length) {
+        dynamicProxyCache = { expires: Date.now() + 60 * 60 * 1000, proxies: parsed };
+        return parsed;
+      }
+    }
+  } catch (error) {
+    console.warn("SOCKS5 list refresh failed:", error.code || error.message);
+  }
+  return SOCKS5_PROXIES;
+}
+
+function shuffled(items) {
+  const copy = items.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
 
 function response(statusCode, body) {
   return {
@@ -54,7 +98,7 @@ function response(statusCode, body) {
       "Cache-Control": "no-store",
       "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
+      "Access-Control-Allow-Headers": "Content-Type, X-Requested-With, Range",
       "Vary": "Origin"
     },
     body
@@ -77,58 +121,54 @@ function hasAccountCredentials(target, body) {
   return credentialPattern.test(query) || credentialPattern.test(text);
 }
 
-function requestUpstream(target, method, body, requestHeaders, proxy = null) {
+function requestUpstream(target, method, body, requestHeaders, proxy = null, timeoutMs = ATTEMPT_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES, redirectsLeft = MAX_REDIRECTS) {
   return new Promise((resolve, reject) => {
-    // Direct requests use Node's normal HTTPS agent; backups use SOCKS5.
-    // TLS certificate verification stays enabled in both cases.
-    const agent = proxy
-      ? new SocksProxyAgent(`socks5h://${proxy.host}:${proxy.port}`)
-      : undefined;
-    let settled = false;
-    let responseBytes = 0;
+    const agent = proxy ? new SocksProxyAgent(`socks5h://${proxy.host}:${proxy.port}`) : undefined;
+    let settled = false, responseBytes = 0;
     const chunks = [];
-
     const finish = (error, result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (agent) agent.destroy();
-      if (error) reject(error);
-      else resolve(result);
+      if (error) reject(error); else resolve(result);
     };
-
-    const headers = {
-      "Accept": requestHeaders.accept || "*/*",
-      "User-Agent": "",
-      "Accept-Encoding": "identity"
-    };
-    if (requestHeaders["content-type"]) headers["Content-Type"] = requestHeaders["content-type"];
+    const headers = { "Accept": requestHeaders.accept || "*/*", "User-Agent": "", "Accept-Encoding": "identity" };
+    for (const name of ["content-type", "range", "if-range"]) if (requestHeaders[name]) headers[name] = requestHeaders[name];
     if (method === "POST") headers["Content-Length"] = String(body.length);
-
-    const req = https.request(target, { method, agent, headers }, (res) => {
-      res.on("data", (chunk) => {
-        responseBytes += chunk.length;
-        if (responseBytes > MAX_RESPONSE_BYTES) {
-          req.destroy(new Error("Upstream response exceeded the size limit"));
-          return;
+    const req = https.request(target, { method, agent, headers }, res => {
+      if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location && redirectsLeft > 0) {
+        res.resume();
+        const next = new URL(res.headers.location, target);
+        if (next.protocol !== "https:" || !isAllowedHost(next.hostname)) {
+          finish(new Error("Redirect target is outside the approved GD/Newgrounds hosts")); return;
         }
+        const nextMethod = res.statusCode === 303 || ((res.statusCode === 301 || res.statusCode === 302) && method === "POST") ? "GET" : method;
+        finish(null, { redirect: true, target: next, method: nextMethod, body: nextMethod === "GET" ? Buffer.alloc(0) : body });
+        return;
+      }
+      res.on("data", chunk => {
+        responseBytes += chunk.length;
+        if (responseBytes > maxBytes) { req.destroy(new Error("Upstream response exceeded the size limit")); return; }
         chunks.push(chunk);
       });
       res.on("end", () => finish(null, {
         statusCode: res.statusCode || 502,
-        contentType: res.headers["content-type"] || "text/plain; charset=utf-8",
-        body: Buffer.concat(chunks).toString("utf8")
+        contentType: res.headers["content-type"] || "application/octet-stream",
+        headers: {
+          "content-range": res.headers["content-range"],
+          "accept-ranges": res.headers["accept-ranges"]
+        },
+        body: Buffer.concat(chunks)
       }));
-      res.on("error", (error) => finish(error));
+      res.on("error", error => finish(error));
     });
-
-    const timer = setTimeout(() => {
-      req.destroy(new Error("Upstream connection timed out"));
-    }, ATTEMPT_TIMEOUT_MS);
-
-    req.on("error", (error) => finish(error));
+    const timer = setTimeout(() => req.destroy(new Error("Upstream connection timed out")), timeoutMs);
+    req.on("error", error => finish(error));
     req.end(body.length ? body : undefined);
-  });
+  }).then(result => result.redirect
+    ? requestUpstream(result.target, result.method, result.body, requestHeaders, proxy, timeoutMs, maxBytes, redirectsLeft - 1)
+    : result);
 }
 
 exports.handler = async function (event) {
@@ -158,9 +198,9 @@ exports.handler = async function (event) {
 
   if (
     target.protocol !== "https:" ||
-    !ALLOWED_HOSTS.has(target.hostname.toLowerCase()) ||
+    !isAllowedHost(target.hostname) ||
     target.port && target.port !== "443" ||
-    !target.pathname.startsWith("/database/") ||
+    (target.hostname.toLowerCase().endsWith("boomlings.com") && !target.pathname.startsWith("/database/")) ||
     target.username ||
     target.password
   ) {
@@ -175,12 +215,12 @@ exports.handler = async function (event) {
     return response(403, "Account credentials and login requests are not sent through SOCKS5 backups.");
   }
 
-  const requestHeaders = event.headers || {};
+  const requestHeaders = Object.fromEntries(Object.entries(event.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
   let lastError = null;
 
   // Match the reference implementation's order: try the direct HTTPS route first.
   try {
-    const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders);
+    const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, null, 2500);
     if (upstream.statusCode !== 200 || !upstream.body) {
       throw new Error(`Direct route returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
     }
@@ -192,10 +232,14 @@ exports.handler = async function (event) {
         "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
+        "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, X-GD-Proxy-Route, X-GD-Proxy-Index",
         "Vary": "Origin",
-        "X-GD-Proxy-Route": "direct"
+        "X-GD-Proxy-Route": "direct",
+        ...(upstream.headers["content-range"] ? { "Content-Range": upstream.headers["content-range"] } : {}),
+        ...(upstream.headers["accept-ranges"] ? { "Accept-Ranges": upstream.headers["accept-ranges"] } : {})
       },
-      body: upstream.body
+      isBase64Encoded: !/^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
+      body: /^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
     };
   } catch (error) {
     lastError = error;
@@ -203,15 +247,16 @@ exports.handler = async function (event) {
   }
 
   // If direct access fails, rotate through up to eight SOCKS5 backups.
-  const start = proxyCursor;
-  proxyCursor = (proxyCursor + MAX_ATTEMPTS) % SOCKS5_PROXIES.length;
+  const proxies = shuffled(await getProxyList());
+  const start = proxyCursor % Math.max(proxies.length, 1);
+  proxyCursor = (proxyCursor + MAX_ATTEMPTS) % Math.max(proxies.length, 1);
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const index = (start + attempt) % SOCKS5_PROXIES.length;
-    const proxy = SOCKS5_PROXIES[index];
+  for (let attempt = 0; attempt < Math.min(MAX_ATTEMPTS, proxies.length); attempt++) {
+    const index = (start + attempt) % proxies.length;
+    const proxy = proxies[index];
 
     try {
-      const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, proxy);
+      const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, proxy, 1100);
       if (upstream.statusCode !== 200 || !upstream.body) {
         throw new Error(`Upstream returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
       }
@@ -223,11 +268,15 @@ exports.handler = async function (event) {
           "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
           "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
+          "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, X-GD-Proxy-Route, X-GD-Proxy-Index",
           "Vary": "Origin",
           "X-GD-Proxy-Route": "socks5",
-          "X-GD-Proxy-Index": String(index + 1)
+          "X-GD-Proxy-Index": String(index + 1),
+          ...(upstream.headers["content-range"] ? { "Content-Range": upstream.headers["content-range"] } : {}),
+          ...(upstream.headers["accept-ranges"] ? { "Accept-Ranges": upstream.headers["accept-ranges"] } : {})
         },
-        body: upstream.body
+        isBase64Encoded: !/^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
+        body: /^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
       };
     } catch (error) {
       lastError = error;

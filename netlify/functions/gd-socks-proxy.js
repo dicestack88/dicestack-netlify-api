@@ -1,4 +1,5 @@
 const https = require("node:https");
+const dns = require("node:dns").promises;
 const { SocksProxyAgent } = require("socks-proxy-agent");
 
 const ALLOWED_ORIGIN = "https://dicestack88.github.io";
@@ -47,6 +48,19 @@ const SOCKS5_PROXIES = [
 
 let proxyCursor = Math.floor(Date.now() / 1000) % SOCKS5_PROXIES.length;
 let dynamicProxyCache = { expires: 0, proxies: [] };
+const dnsCache = new Map();
+
+async function resolvePinnedIPv4(hostname) {
+  const cached = dnsCache.get(hostname);
+  if (cached && cached.expires > Date.now()) return cached.address;
+
+  const addresses = await dns.resolve4(hostname);
+  if (!addresses.length) throw new Error(`No IPv4 address found for ${hostname}`);
+
+  const address = addresses[Math.floor(Math.random() * addresses.length)];
+  dnsCache.set(hostname, { address, expires: Date.now() + 5 * 60 * 1000 });
+  return address;
+}
 
 function isAllowedHost(hostname) {
   const host = hostname.toLowerCase();
@@ -120,7 +134,12 @@ function hasAccountCredentials(target, body) {
   return credentialPattern.test(query) || credentialPattern.test(text);
 }
 
-function requestUpstream(target, method, body, requestHeaders, proxy = null, timeoutMs = ATTEMPT_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES, redirectsLeft = MAX_REDIRECTS) {
+async function requestUpstream(target, method, body, requestHeaders, proxy = null, timeoutMs = ATTEMPT_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES, redirectsLeft = MAX_REDIRECTS) {
+  // Match LegacyGDProxy's CURLOPT_RESOLVE behavior for direct HTTPS requests.
+  // The URL hostname remains unchanged, so TLS SNI and certificate validation
+  // still use the official hostname while the socket connects to this IP.
+  const pinnedAddress = proxy ? null : await resolvePinnedIPv4(target.hostname);
+
   return new Promise((resolve, reject) => {
     const agent = proxy ? new SocksProxyAgent(`socks5h://${proxy.host}:${proxy.port}`) : undefined;
     let settled = false, responseBytes = 0;
@@ -132,7 +151,10 @@ function requestUpstream(target, method, body, requestHeaders, proxy = null, tim
       if (agent) agent.destroy();
       if (error) reject(error); else resolve(result);
     };
-    const headers = { "Accept": requestHeaders.accept || "*/*", "User-Agent": "", "Accept-Encoding": "identity" };
+    // LegacyGDProxy suppresses User-Agent, Accept, Accept-Encoding and Expect.
+    // Node does not add these headers automatically, so leave them absent.
+    // Preserve the official hostname explicitly, as the PHP proxy does.
+    const headers = { Host: target.host };
     for (const name of ["content-type", "range", "if-range"]) if (requestHeaders[name]) headers[name] = requestHeaders[name];
     // Match the working PHP reference: POST bodies are form-encoded.
     // Geometry Dash may omit this header when issuing its XHR request.
@@ -140,7 +162,13 @@ function requestUpstream(target, method, body, requestHeaders, proxy = null, tim
       headers["Content-Type"] = requestHeaders["content-type"] || "application/x-www-form-urlencoded";
       headers["Content-Length"] = String(body.length);
     }
-    const req = https.request(target, { method, agent, headers }, res => {
+    const lookup = pinnedAddress
+      ? (hostname, options, callback) => {
+          if (typeof options === "function") callback = options;
+          callback(null, pinnedAddress, 4);
+        }
+      : undefined;
+    const req = https.request(target, { method, agent, headers, ...(lookup ? { lookup } : {}) }, res => {
       if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location && redirectsLeft > 0) {
         res.resume();
         const next = new URL(res.headers.location, target);

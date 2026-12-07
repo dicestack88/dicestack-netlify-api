@@ -237,8 +237,8 @@ exports.handler = async function (event) {
         ...(upstream.headers["content-range"] ? { "Content-Range": upstream.headers["content-range"] } : {}),
         ...(upstream.headers["accept-ranges"] ? { "Accept-Ranges": upstream.headers["accept-ranges"] } : {})
       },
-      isBase64Encoded: !/^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
-      body: /^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
+      isBase64Encoded: !/^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
+      body: /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
     };
   } catch (error) {
     lastError = error;
@@ -274,8 +274,8 @@ exports.handler = async function (event) {
           ...(upstream.headers["content-range"] ? { "Content-Range": upstream.headers["content-range"] } : {}),
           ...(upstream.headers["accept-ranges"] ? { "Accept-Ranges": upstream.headers["accept-ranges"] } : {})
         },
-        isBase64Encoded: !/^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
-        body: /^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
+        isBase64Encoded: !/^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
+        body: /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
       };
     } catch (error) {
       lastError = error;

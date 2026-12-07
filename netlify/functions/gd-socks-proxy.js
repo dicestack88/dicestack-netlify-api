@@ -254,7 +254,7 @@ exports.handler = async function (event) {
     if (![200, 206].includes(upstream.statusCode) || !upstream.body.length) {
       // Log only the method and path (never query values or request/response bodies).
       console.warn(
-        `Geometry Dash direct HTTP response: ${event.httpMethod} ${target.hostname}${target.pathname} -> ${upstream.statusCode}; content-type=${upstream.contentType}; bytes=${upstream.body.length}`
+        `Geometry Dash direct HTTP response: ${event.httpMethod} ${target.hostname}${target.pathname} -> ${upstream.statusCode}; content-type=${upstream.contentType}; bytes=${upstream.body.length}; preview=${upstream.statusCode === 403 ? upstream.body.toString("utf8").replace(/[^\x20-\x7E]/g, "?").slice(0, 80) : "omitted"}`
       );
       throw new Error(`Direct route returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
     }

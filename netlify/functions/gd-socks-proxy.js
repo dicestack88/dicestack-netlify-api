@@ -203,7 +203,7 @@ exports.handler = async function (event) {
     target.username ||
     target.password
   ) {
-    return response(403, "Only the official Geometry Dash database API is allowed.");
+    return response(403, "Only approved official Geometry Dash and Newgrounds hosts are allowed.");
   }
 
   const body = getRequestBody(event);

@@ -210,11 +210,37 @@ exports.handler = async function (event) {
   if (body.length > MAX_REQUEST_BYTES) {
     return response(413, "Request body is too large.");
   }
+  const requestHeaders = Object.fromEntries(Object.entries(event.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+
+  // Account/login requests use a direct, certificate-verified HTTPS connection
+  // to Boomlings only. They are never sent through public SOCKS5 proxies.
   if (hasAccountCredentials(target, body)) {
-    return response(403, "Account credentials and login requests are not sent through SOCKS5 backups.");
+    if (!target.hostname.toLowerCase().endsWith("boomlings.com") || !target.pathname.startsWith("/database/")) {
+      return response(403, "Account requests are restricted to the official Boomlings database API.");
+    }
+    try {
+      const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, null, 5000, 1024 * 1024);
+      return {
+        statusCode: upstream.statusCode,
+        headers: {
+          "Content-Type": upstream.contentType,
+          "Cache-Control": "no-store",
+          "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
+          "Access-Control-Expose-Headers": "X-GD-Proxy-Route",
+          "Vary": "Origin",
+          "X-GD-Proxy-Route": "direct-account"
+        },
+        isBase64Encoded: !/^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType),
+        body: /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))/i.test(upstream.contentType) ? upstream.body.toString("utf8") : upstream.body.toString("base64")
+      };
+    } catch (error) {
+      console.error("Direct Boomlings account request failed:", error.code || "UNKNOWN", error.message);
+      return response(502, "Direct secure connection to the official Boomlings account API failed. Account requests are never sent through public proxies.");
+    }
   }
 
-  const requestHeaders = Object.fromEntries(Object.entries(event.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
   let lastError = null;
 
   // Match the reference implementation's order: try the direct HTTPS route first.

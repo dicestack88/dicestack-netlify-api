@@ -3,7 +3,7 @@ const { SocksProxyAgent } = require("socks-proxy-agent");
 
 const ALLOWED_ORIGIN = "https://dicestack88.github.io";
 const ALLOWED_HOSTS = new Set(["www.boomlings.com"]);
-const MAX_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 8;
 const ATTEMPT_TIMEOUT_MS = 2300;
 const MAX_REQUEST_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
@@ -77,9 +77,13 @@ function hasAccountCredentials(target, body) {
   return credentialPattern.test(query) || credentialPattern.test(text);
 }
 
-function requestThroughSocks(target, method, body, requestHeaders, proxy) {
+function requestUpstream(target, method, body, requestHeaders, proxy = null) {
   return new Promise((resolve, reject) => {
-    const agent = new SocksProxyAgent(`socks5h://${proxy.host}:${proxy.port}`);
+    // Direct requests use Node's normal HTTPS agent; backups use SOCKS5.
+    // TLS certificate verification stays enabled in both cases.
+    const agent = proxy
+      ? new SocksProxyAgent(`socks5h://${proxy.host}:${proxy.port}`)
+      : undefined;
     let settled = false;
     let responseBytes = 0;
     const chunks = [];
@@ -88,24 +92,20 @@ function requestThroughSocks(target, method, body, requestHeaders, proxy) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      agent.destroy();
+      if (agent) agent.destroy();
       if (error) reject(error);
       else resolve(result);
     };
 
     const headers = {
       "Accept": requestHeaders.accept || "*/*",
-      "User-Agent": requestHeaders["user-agent"] || "GeometryDash-Web-Client",
+      "User-Agent": "",
       "Accept-Encoding": "identity"
     };
     if (requestHeaders["content-type"]) headers["Content-Type"] = requestHeaders["content-type"];
     if (method === "POST") headers["Content-Length"] = String(body.length);
 
-    const req = https.request(target, {
-      method,
-      agent,
-      headers
-    }, (res) => {
+    const req = https.request(target, { method, agent, headers }, (res) => {
       res.on("data", (chunk) => {
         responseBytes += chunk.length;
         if (responseBytes > MAX_RESPONSE_BYTES) {
@@ -114,18 +114,16 @@ function requestThroughSocks(target, method, body, requestHeaders, proxy) {
         }
         chunks.push(chunk);
       });
-      res.on("end", () => {
-        finish(null, {
-          statusCode: res.statusCode || 502,
-          contentType: res.headers["content-type"] || "text/plain; charset=utf-8",
-          body: Buffer.concat(chunks).toString("utf8")
-        });
-      });
+      res.on("end", () => finish(null, {
+        statusCode: res.statusCode || 502,
+        contentType: res.headers["content-type"] || "text/plain; charset=utf-8",
+        body: Buffer.concat(chunks).toString("utf8")
+      }));
       res.on("error", (error) => finish(error));
     });
 
     const timer = setTimeout(() => {
-      req.destroy(new Error("SOCKS5 proxy attempt timed out"));
+      req.destroy(new Error("Upstream connection timed out"));
     }, ATTEMPT_TIMEOUT_MS);
 
     req.on("error", (error) => finish(error));
@@ -178,23 +176,39 @@ exports.handler = async function (event) {
   }
 
   const requestHeaders = event.headers || {};
+  let lastError = null;
+
+  // Match the reference implementation's order: try the direct HTTPS route first.
+  try {
+    const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders);
+    return {
+      statusCode: upstream.statusCode,
+      headers: {
+        "Content-Type": upstream.contentType,
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
+        "Vary": "Origin",
+        "X-GD-Proxy-Route": "direct"
+      },
+      body: upstream.body
+    };
+  } catch (error) {
+    lastError = error;
+    console.warn(`Geometry Dash direct connection failed: ${error.code || "UNKNOWN"}: ${error.message}`);
+  }
+
+  // If direct access fails, rotate through up to eight SOCKS5 backups.
   const start = proxyCursor;
   proxyCursor = (proxyCursor + MAX_ATTEMPTS) % SOCKS5_PROXIES.length;
-  let lastError = null;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const index = (start + attempt) % SOCKS5_PROXIES.length;
     const proxy = SOCKS5_PROXIES[index];
 
     try {
-      const upstream = await requestThroughSocks(
-        target,
-        event.httpMethod,
-        body,
-        requestHeaders,
-        proxy
-      );
-
+      const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, proxy);
       return {
         statusCode: upstream.statusCode,
         headers: {
@@ -204,17 +218,17 @@ exports.handler = async function (event) {
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
           "Access-Control-Allow-Headers": "Content-Type, X-Requested-With",
           "Vary": "Origin",
-          "X-GD-Proxy-Backup": "socks5",
+          "X-GD-Proxy-Route": "socks5",
           "X-GD-Proxy-Index": String(index + 1)
         },
         body: upstream.body
       };
     } catch (error) {
       lastError = error;
-      console.warn(`Geometry Dash SOCKS5 backup ${index + 1} failed: ${error.message}`);
+      console.warn(`Geometry Dash SOCKS5 backup ${index + 1} failed: ${error.code || "UNKNOWN"}: ${error.message}`);
     }
   }
 
-  console.error("All SOCKS5 attempts failed:", lastError?.message || "Unknown error");
-  return response(502, "All attempted SOCKS5 backups failed. The next request will rotate to another group.");
+  console.error("All direct and SOCKS5 attempts failed:", lastError?.code || "UNKNOWN", lastError?.message || "Unknown error");
+  return response(502, "Direct connection and all attempted SOCKS5 backups failed. Check function logs for the exact TLS or network error.");
 };

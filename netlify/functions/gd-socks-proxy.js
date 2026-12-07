@@ -220,7 +220,7 @@ exports.handler = async function (event) {
   // Match the reference implementation's order: try the direct HTTPS route first.
   try {
     const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, null, 2500);
-    if (upstream.statusCode !== 200 || !upstream.body) {
+    if (![200, 206].includes(upstream.statusCode) || !upstream.body.length) {
       throw new Error(`Direct route returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
     }
     return {

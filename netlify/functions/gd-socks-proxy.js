@@ -134,7 +134,12 @@ function requestUpstream(target, method, body, requestHeaders, proxy = null, tim
     };
     const headers = { "Accept": requestHeaders.accept || "*/*", "User-Agent": "", "Accept-Encoding": "identity" };
     for (const name of ["content-type", "range", "if-range"]) if (requestHeaders[name]) headers[name] = requestHeaders[name];
-    if (method === "POST") headers["Content-Length"] = String(body.length);
+    // Match the working PHP reference: POST bodies are form-encoded.
+    // Geometry Dash may omit this header when issuing its XHR request.
+    if (method === "POST") {
+      headers["Content-Type"] = requestHeaders["content-type"] || "application/x-www-form-urlencoded";
+      headers["Content-Length"] = String(body.length);
+    }
     const req = https.request(target, { method, agent, headers }, res => {
       if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location && redirectsLeft > 0) {
         res.resume();
@@ -285,7 +290,7 @@ exports.handler = async function (event) {
     const proxy = proxies[index];
 
     try {
-      const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, proxy, 1100);
+      const upstream = await requestUpstream(target, event.httpMethod, body, requestHeaders, proxy, 2600);
       if (upstream.statusCode !== 200 || !upstream.body) {
         throw new Error(`Upstream returned HTTP ${upstream.statusCode} with an empty or unsuccessful response`);
       }
